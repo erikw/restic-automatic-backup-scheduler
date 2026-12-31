@@ -513,6 +513,25 @@ To use this, wrap the restic script command with it in your cron file like:
 ```
 
 
+### Optional: Heartbeat Monitoring
+Email on failure only fires when a backup runs and fails. To also be alerted when backups silently stop (timer disabled, machine off, cron not running), ping a heartbeat monitor at the start and end of each run. This works with any Healthchecks.io-compatible ping URL (for example [Healthchecks.io](https://healthchecks.io/) or [Heartbell](https://heartbell.dev/?ref=restic-automatic-backup-scheduler-docs)).
+
+#### Systemd
+Add these lines to the `[Service]` section of `/usr/lib/systemd/system/restic-backup@.service`:
+```
+ExecStartPre=-/usr/bin/curl -fsS -m 10 --retry 3 -o /dev/null https://hc-ping.com/your-uuid/start
+ExecStopPost=/bin/sh -c 'r=fail; [ "$$SERVICE_RESULT" = success ] && r=0; /usr/bin/curl -fsS -m 10 --retry 3 -o /dev/null https://hc-ping.com/your-uuid/$$r || true'
+```
+`$$` is systemd's escape for a literal `$`, so the shell reads `$SERVICE_RESULT`, which systemd sets for `ExecStopPost`. The leading `-` and `|| true` keep an unreachable monitor from failing the backup, and `--retry 3` keeps the worst case (about 50 seconds) under systemd's default 90 second start/stop timeout.
+
+#### Cron
+```diff
+-@midnight	root	. /etc/restic/default.env.sh && restic_backup.sh
++@midnight	root	curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/start; . /etc/restic/default.env.sh && restic_backup.sh; curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/$?
+```
+`/$?` reports the exit status: `0` is success, anything else is a failure. Set the check's grace time longer than your longest backup (the systemd unit may also wait up to 5 minutes before starting if another restic process is running).
+
+
 ### Optional: No Backup on Metered Connections (Linux/systemd only)
 For a laptop, it can make sense to not do heavy backups when you're on a metered connection like a shared connection from your mobile phone. To solve this, we can set up a systemd service that is in a successful state only when a connection is unmetered. Then we can tell our backup service to depend on this service simply! When the unmetered service detects an unmetered connection, it will go to a failed state. Then our backup service will not run as it requires this other service to be in a successful state.
 
