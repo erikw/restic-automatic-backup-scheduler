@@ -519,15 +519,17 @@ Email on failure only fires when a backup runs and fails. To also be alerted whe
 #### Systemd
 Add these lines to the `[Service]` section of `/usr/lib/systemd/system/restic-backup@.service`:
 ```
-ExecStartPre=-/usr/bin/curl -fsS -m 10 --retry 3 -o /dev/null https://hc-ping.com/your-uuid/start
-ExecStopPost=/bin/sh -c 'r=fail; [ "$$SERVICE_RESULT" = success ] && r=0; /usr/bin/curl -fsS -m 10 --retry 3 -o /dev/null https://hc-ping.com/your-uuid/$$r || true'
+ExecStartPre=-/usr/bin/curl -fsS -m 10 --retry 3 --retry-max-time 30 -o /dev/null https://hc-ping.com/your-uuid/start
+ExecStopPost=/bin/sh -c 'r=fail; [ "$$SERVICE_RESULT" = success ] && [ "$$EXIT_CODE" = exited ] && [ "$$EXIT_STATUS" = 0 ] && r=0; /usr/bin/curl -fsS -m 10 --retry 3 --retry-max-time 30 -o /dev/null https://hc-ping.com/your-uuid/$$r || true'
 ```
-`$$` is systemd's escape for a literal `$`, so the shell reads `$SERVICE_RESULT`, which systemd sets for `ExecStopPost`. The leading `-` and `|| true` keep an unreachable monitor from failing the backup, and `--retry 3` keeps the worst case (about 50 seconds) under systemd's default 90 second start/stop timeout.
+Then run `systemctl daemon-reload` so systemd picks up the edited unit.
+
+`$$` is systemd's escape for a literal `$`, so the shell reads `$SERVICE_RESULT`, `$EXIT_CODE` and `$EXIT_STATUS`, which systemd sets for `ExecStopPost`. Success is reported only when the backup process exited normally with status 0: with `Type=simple`, a backup stopped by SIGTERM (e.g. `systemctl stop`) still has `SERVICE_RESULT=success`, so it is reported as a failure instead. The leading `-` and `|| true` keep an unreachable monitor from failing the backup. `--retry-max-time 30` caps the total retry time, so each ping takes at most about 40 seconds, under systemd's default 90 second start/stop timeout.
 
 #### Cron
 ```diff
 -@midnight	root	. /etc/restic/default.env.sh && restic_backup.sh
-+@midnight	root	curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/start; . /etc/restic/default.env.sh && restic_backup.sh; curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/$?
++@midnight	root	curl -fsS -m 10 --retry 5 --retry-max-time 60 -o /dev/null https://hc-ping.com/your-uuid/start; . /etc/restic/default.env.sh && restic_backup.sh; curl -fsS -m 10 --retry 5 --retry-max-time 60 -o /dev/null https://hc-ping.com/your-uuid/$?
 ```
 `/$?` reports the exit status: `0` is success, anything else is a failure. Set the check's grace time longer than your longest backup (the systemd unit may also wait up to 5 minutes before starting if another restic process is running).
 
